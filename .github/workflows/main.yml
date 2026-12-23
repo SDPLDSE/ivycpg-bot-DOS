@@ -1,11 +1,12 @@
 name: IvyCPG Daily Order Summary
 
 on:
-  workflow_dispatch:  # Triggered by cron-job.org at exactly 8:00 PM IST
+  workflow_dispatch:  # Triggered by cron-job.org at 8:00 PM IST
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repository
@@ -18,7 +19,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install playwright requests pillow google-auth google-api-python-client
+          pip install pandas sqlalchemy psycopg2-binary requests playwright
 
       - name: Install Playwright browsers
         run: |
@@ -27,10 +28,9 @@ jobs:
 
       - name: Run automation bot
         env:
-          IVYDMS_USERNAME:    ${{ secrets.IVYDMS_USERNAME }}
-          IVYDMS_PASSWORD:    ${{ secrets.IVYDMS_PASSWORD }}
+          PYTHONUNBUFFERED: "1"
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID:   ${{ secrets.TELEGRAM_CHAT_ID }}
-          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          python ivydms_autobot.py
+          python -u ivydms_autobot.py
