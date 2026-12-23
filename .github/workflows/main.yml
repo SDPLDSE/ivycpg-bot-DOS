@@ -19,7 +19,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install pandas sqlalchemy psycopg2-binary requests playwright
+          pip install pandas sqlalchemy "psycopg[binary]" requests playwright
 
       - name: Install Playwright browsers
         run: |
