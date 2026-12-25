@@ -22,7 +22,7 @@ from sqlalchemy import create_engine, text
 DATABASE_URL       = os.environ.get("DATABASE_URL", "").strip()
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID   = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-# Optional override (YYYY-MM-DD); defaults to latest date available in DB
+# Optional override (YYYY-MM-DD); defaults strictly to today (IST)
 REPORT_DATE_ENV    = os.environ.get("REPORT_DATE", "").strip()
 
 TARGET_BRANCH_CODE = "2002292082"
@@ -260,21 +260,28 @@ def resolve_stl(dse_code, dse_name, by_code, by_name, by_numid):
 
 
 def build_ccr_summary(gps_df: pd.DataFrame, drcp_df: pd.DataFrame):
-    c_bcode   = pick_col(gps_df, ["branch_code", "branchcode"], required=False)
-    c_bname   = pick_col(gps_df, ["branch_location", "branch_name", "branchname"], required=False)
-    c_dsecode = pick_col(gps_df, ["dse_code", "dsecode"], required=False)
-    c_dsename = pick_col(gps_df, ["dse_name", "dsename"])
-    c_date    = pick_col(gps_df, ["date", "visit_date", "report_date"], required=False)
-    c_start   = pick_col(gps_df, ["start_time", "starttime"], required=False)
-    c_end     = pick_col(gps_df, ["end_time", "endtime"], required=False)
-    c_intime  = pick_col(gps_df, ["intime", "in_time"], required=False)
-    c_order   = pick_col(gps_df, ["order_value", "ordervalue"])
-    c_prod    = pick_col(gps_df, ["productivity"])
-    c_reason  = pick_col(gps_df, ["reason"], required=False)
-    c_dev     = pick_col(gps_df, ["deviation"], required=False)
-    c_onroute = pick_col(gps_df, ["on_route", "onroute"])
+    today_ist = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).date()
+    today_ist_str = today_ist.strftime("%d-%m-%Y")
 
-    df = gps_df.copy()
+    # Drop completely empty / whitespace-only rows (e.g., blank CSV with headings)
+    df = gps_df.replace(r"^\s*$", pd.NA, regex=True).dropna(how="all").copy()
+    if df.empty:
+        log.info(f"{GPS_TABLE} has 0 data rows (blank/headers-only) — skipping Telegram send.")
+        return today_ist_str, [], []
+
+    c_bcode   = pick_col(df, ["branch_code", "branchcode"], required=False)
+    c_bname   = pick_col(df, ["branch_location", "branch_name", "branchname"], required=False)
+    c_dsecode = pick_col(df, ["dse_code", "dsecode"], required=False)
+    c_dsename = pick_col(df, ["dse_name", "dsename"])
+    c_date    = pick_col(df, ["date", "visit_date", "report_date"], required=False)
+    c_start   = pick_col(df, ["start_time", "starttime"], required=False)
+    c_end     = pick_col(df, ["end_time", "endtime"], required=False)
+    c_intime  = pick_col(df, ["intime", "in_time"], required=False)
+    c_order   = pick_col(df, ["order_value", "ordervalue"])
+    c_prod    = pick_col(df, ["productivity"])
+    c_reason  = pick_col(df, ["reason"], required=False)
+    c_dev     = pick_col(df, ["deviation"], required=False)
+    c_onroute = pick_col(df, ["on_route", "onroute"])
 
     # Filter strictly to Neyyattinkara
     mask = pd.Series(False, index=df.index)
@@ -288,10 +295,11 @@ def build_ccr_summary(gps_df: pd.DataFrame, drcp_df: pd.DataFrame):
 
     df = df[mask].copy()
     if df.empty:
-        raise RuntimeError(f"No Neyyattinkara rows found in {GPS_TABLE}.")
+        log.info(f"No Neyyattinkara rows found in {GPS_TABLE} — skipping Telegram send.")
+        return today_ist_str, [], []
 
-    # Select target report date (REPORT_DATE env var, else latest available date)
-    report_date_str = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).strftime("%d-%m-%Y")
+    # Select target report date (REPORT_DATE env var, else strictly today IST)
+    report_date_str = today_ist_str
     if c_date:
         df["_dt"] = parse_smart_date(df[c_date])
         if REPORT_DATE_ENV:
@@ -300,18 +308,29 @@ def build_ccr_summary(gps_df: pd.DataFrame, drcp_df: pd.DataFrame):
             report_date_str = target_dt.strftime("%d-%m-%Y")
         else:
             valid_dates = df["_dt"].dropna()
-            if not valid_dates.empty:
-                latest_dt = valid_dates.max()
-                df = df[df["_dt"] == latest_dt].copy()
-                report_date_str = latest_dt.strftime("%d-%m-%Y")
+            if valid_dates.empty or valid_dates.max().date() != today_ist:
+                latest_label = (
+                    valid_dates.max().strftime("%d-%m-%Y")
+                    if not valid_dates.empty
+                    else "none"
+                )
+                log.info(
+                    f"No Neyyattinkara data for today ({today_ist_str}); "
+                    f"latest valid date in DB is {latest_label}. Skipping Telegram send."
+                )
+                return today_ist_str, [], []
+            df = df[df["_dt"] == pd.Timestamp(today_ist)].copy()
 
+    # Guard against placeholder rows with missing DSE name
+    df = df[df[c_dsename].notna()].copy()
     if df.empty:
-        raise RuntimeError(f"No Neyyattinkara rows found for report date {report_date_str}.")
+        log.info(f"No valid Neyyattinkara rows for {report_date_str} — skipping Telegram send.")
+        return report_date_str, [], []
 
     log.info(f"Processing {len(df)} Neyyattinkara rows for date {report_date_str}")
 
     # Normalize columns matching CCR_TEMPLETE_VER0.3.xlsx formulas
-    df["_dse_name"]   = df[c_dsename].fillna("UNKNOWN").astype(str).str.strip()
+    df["_dse_name"]   = df[c_dsename].astype(str).str.strip()
     df["_dse_code"]   = df[c_dsecode].fillna("").astype(str).str.strip() if c_dsecode else ""
     df["_on_route"]   = df[c_onroute].fillna("").astype(str).str.strip().str.upper()
     df["_prod"]       = df[c_prod].fillna("").astype(str).str.strip().str.upper()
@@ -848,6 +867,9 @@ async def main():
 
     gps_df, drcp_df = fetch_neon_tables()
     report_date_str, ordered_groups, all_rows = build_ccr_summary(gps_df, drcp_df)
+    if not all_rows:
+        log.info(f"Blank/holiday or stale report for {report_date_str} — nothing sent to Telegram.")
+        return
     grand = agg_metrics(all_rows)
 
     html_str = render_html(report_date_str, ordered_groups, all_rows)
