@@ -28,7 +28,7 @@ TELEGRAM_CHAT_ID   = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 # Optional override (YYYY-MM-DD); defaults strictly to today (IST)
 REPORT_DATE_ENV    = os.environ.get("REPORT_DATE", "").strip()
 
-# Live URL for the interactive HTML dashboard (GitHub Pages on main /docs)
+# Preserved live URL for the interactive HTML dashboard (GitHub Pages on main /docs; NOT sent in Telegram message)
 DASHBOARD_URL      = os.environ.get(
     "DASHBOARD_URL",
     "https://sdpldse.github.io/ivycpg-bot-DOS/",
@@ -48,7 +48,6 @@ GPS_TABLE          = "gps_productivity_report"
 DRCP_TABLE         = "daily_drcp_report"
 
 OUTPUT_PNG         = "nka_ccr_report.png"
-OUTPUT_CAPTION_TXT = "nka_ccr_caption.txt"
 OUTPUT_HTML_PATH   = os.path.join("docs", "index.html")
 
 # Optional manual STL override: {"SDNKA_MS102": "RAJESH R"}
@@ -902,20 +901,26 @@ async def render_png(html_str: str, out_path: str):
             await browser.close()
 
 
-def send_photo_to_telegram(photo_path: str, caption: str):
+def send_photo_to_telegram(photo_path: str, caption: str = ""):
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendPhoto"
+    data = {"chat_id": TELEGRAM_CHAT_ID}
+    if caption:
+        data["caption"] = caption
     with open(photo_path, "rb") as img:
-        resp = requests.post(url, data={"chat_id": TELEGRAM_CHAT_ID, "caption": caption}, files={"photo": img}, timeout=45)
+        resp = requests.post(url, data=data, files={"photo": img}, timeout=45)
     resp.raise_for_status()
     if not resp.json().get("ok"):
         raise RuntimeError(f"Telegram API error: {resp.json()}")
-    log.info("Sent report graphic to Telegram successfully.")
+    log.info("Sent report graphic to Telegram successfully (image only, no caption).")
 
 
 def send_html_document_to_telegram(doc_path: str, caption: str):
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendDocument"
     with open(doc_path, "rb") as f:
-        resp = requests.post(url, data={"chat_id": TELEGRAM_CHAT_ID, "caption": caption}, files={"document": (os.path.basename(doc_path), f, "text/html")}, timeout=45)
+        data = {"chat_id": TELEGRAM_CHAT_ID}
+        if caption:
+            data["caption"] = caption
+        resp = requests.post(url, data=data, files={"document": (os.path.basename(doc_path), f, "text/html")}, timeout=45)
     resp.raise_for_status()
     if not resp.json().get("ok"):
         raise RuntimeError(f"Telegram sendDocument error: {resp.json()}")
@@ -941,31 +946,18 @@ def run_build():
         log.info(f"No Neyyattinkara rows for {report_date_str} — skipping NKA Telegram PNG.")
         return
 
-    grand = agg_metrics(nka_rows)
     png_html = render_nka_png_html(report_date_str, group_by_stl(nka_rows), nka_rows)
     asyncio.run(render_png(png_html, OUTPUT_PNG))
-
-    caption = (
-        f"NKA_CCR Daily Summary ({report_date_str})\n"
-        f"Plan: {grand['plan']} | Visited: {grand['visited']} | "
-        f"Prod: {grand['prod']} ({grand['prod_pct']:.2f}%) | Total Stores: {grand['total_stores']}\n"
-        f"Order: ₹{grand['order_lakhs']:.2f} L | Compliance: {grand['comp_pct']:.2f}%"
-    )
-    if DASHBOARD_URL:
-        caption += f"\nInteractive Report (Filter Branch / STL):\n{DASHBOARD_URL}"
-    with open(OUTPUT_CAPTION_TXT, "w", encoding="utf-8") as f:
-        f.write(caption)
+    log.info(f"Built Neyyattinkara PNG ({len(nka_rows)} DSEs); caption disabled (photo-only Telegram send).")
 
 
 def run_send():
-    if not os.path.exists(OUTPUT_PNG) or not os.path.exists(OUTPUT_CAPTION_TXT):
+    if not os.path.exists(OUTPUT_PNG):
         log.info("No Neyyattinkara PNG generated (blank/holiday or no NKA rows) — nothing sent to Telegram.")
         return
-    with open(OUTPUT_CAPTION_TXT, "r", encoding="utf-8") as f:
-        caption = f.read().strip()
-    send_photo_to_telegram(OUTPUT_PNG, caption)
+    send_photo_to_telegram(OUTPUT_PNG)
     if SEND_HTML_FILE and os.path.exists(OUTPUT_HTML_PATH):
-        send_html_document_to_telegram(OUTPUT_HTML_PATH, "Interactive CCR Dashboard (open in browser)")
+        send_html_document_to_telegram(OUTPUT_HTML_PATH, "")
 
 
 def main():
