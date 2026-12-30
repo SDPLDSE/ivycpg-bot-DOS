@@ -3,6 +3,9 @@ name: IvyCPG Daily Order Summary
 on:
   workflow_dispatch:  # Triggered by cron-job.org at 8:00 PM IST
 
+permissions:
+  contents: write
+
 jobs:
   run-bot:
     runs-on: ubuntu-latest
@@ -26,10 +29,35 @@ jobs:
           playwright install chromium
           playwright install-deps chromium
 
-      - name: Run automation bot
+      - name: Build NKA PNG & All-Branch HTML Dashboard
         env:
           PYTHONUNBUFFERED: "1"
+          RUN_MODE: "build"
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DASHBOARD_URL: "https://sdpldse.github.io/ivycpg-bot-DOS/"
+        run: |
+          python -u ivydms_autobot.py
+
+      - name: Publish dashboard to GitHub Pages (docs/index.html)
+        run: |
+          if [ -f docs/index.html ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add docs/index.html
+            if ! git diff --cached --quiet; then
+              git commit -m "Update CCR interactive dashboard"
+              git pull --rebase --autostash origin main
+              git push origin main
+            else
+              echo "No dashboard changes to commit."
+            fi
+          fi
+
+      - name: Send NKA PNG & Link to Telegram
+        env:
+          PYTHONUNBUFFERED: "1"
+          RUN_MODE: "send"
+          SEND_HTML_FILE: "0"   # Set to "1" to also attach docs/index.html in Telegram
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
